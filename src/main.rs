@@ -2,6 +2,7 @@
 
 mod chunk;
 mod error;
+mod eval;
 mod index;
 mod search;
 
@@ -60,6 +61,14 @@ enum Command {
         #[arg(short = 'n', long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Measure search quality with questions that have known answers.
+    Eval {
+        /// JSON file with the questions.
+        file: PathBuf,
+        /// Fail if the mean reciprocal rank is lower.
+        #[arg(long)]
+        min_mrr: Option<f64>,
+    },
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -104,6 +113,12 @@ async fn run(cli: Cli) -> Result<(), Error> {
                 limit: limit.into(),
             };
             print_hits(&index.search(&query).await?.hits);
+        }
+        Command::Eval { file, min_mrr } => {
+            let actual = eval::run(&index, &file).await?;
+            if let Some(required) = min_mrr.filter(|required| actual < *required) {
+                return Err(Error::Quality { actual, required });
+            }
         }
     }
     Ok(())
