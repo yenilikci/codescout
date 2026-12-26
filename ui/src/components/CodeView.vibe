@@ -1,0 +1,67 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, useTemplateRef, watch } from '@usevibejs/ui';
+import type { Hit } from '../api.ts';
+import { toRows } from '../code.ts';
+import Button from './ui/Button.vibe';
+
+const { hit } = defineProps<{ hit: Hit }>();
+
+const rows = computed(() => toRows(hit.code, hit.start_line));
+const location = computed(() => `${hit.path}:${hit.line}`);
+const lines = useTemplateRef<HTMLElement>('lines');
+const copied = ref(false);
+
+async function copy() {
+  await navigator.clipboard.writeText(location.value);
+  copied.value = true;
+}
+
+watch(
+  () => hit,
+  async () => {
+    copied.value = false;
+    await nextTick();
+    lines.value?.querySelector('[data-best]')?.scrollIntoView({ block: 'center' });
+  },
+  { immediate: true },
+);
+</script>
+
+<template>
+  <section aria-label="Code" class="flex min-h-0 min-w-0 flex-col">
+    <header class="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+      <p class="min-w-0 flex-1 basis-60 font-mono text-xs break-all text-muted-foreground">
+        {{ location }}
+      </p>
+      <Button size="sm" @click="copy">{{ copied ? 'Copied' : 'Copy path' }}</Button>
+    </header>
+    <div
+      ref="lines"
+      tabindex="0"
+      role="region"
+      aria-label="Lines"
+      class="min-h-0 flex-1 overflow-auto py-3 font-mono text-[13px] leading-6 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+    >
+      <div class="w-max min-w-full">
+        <div
+          v-for="(row, index) in rows"
+          :key="index"
+          :data-best="row.number === hit.line ? '' : undefined"
+          class="flex data-best:bg-accent"
+        >
+          <span class="w-14 shrink-0 pr-4 text-right text-muted-foreground select-none">{{
+            row.number ?? '⋯'
+          }}</span>
+          <code class="pr-6 whitespace-pre"
+            ><template v-for="(part, n) in row.parts" :key="n"
+              ><mark v-if="part.match" class="rounded-xs bg-(--match) text-inherit">{{
+                part.text
+              }}</mark
+              ><template v-else>{{ part.text }}</template></template
+            ></code
+          >
+        </div>
+      </div>
+    </div>
+  </section>
+</template>

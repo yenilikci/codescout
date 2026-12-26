@@ -5,6 +5,7 @@ mod error;
 mod eval;
 mod index;
 mod search;
+mod serve;
 
 use std::{
     io::{self, IsTerminal, Write},
@@ -61,6 +62,14 @@ enum Command {
         #[arg(short = 'n', long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Serve the web interface on this computer.
+    Serve {
+        #[arg(long, default_value_t = 7700)]
+        port: u16,
+        /// Directory with the built interface.
+        #[arg(long, default_value = "ui/dist")]
+        ui: PathBuf,
+    },
     /// Measure search quality with questions that have known answers.
     Eval {
         /// JSON file with the questions.
@@ -114,6 +123,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
             };
             print_hits(&index.search(&query).await?.hits);
         }
+        Command::Serve { port, ui } => serve::run(index, port, &ui).await?,
         Command::Eval { file, min_mrr } => {
             let actual = eval::run(&index, &file).await?;
             if let Some(required) = min_mrr.filter(|required| actual < *required) {

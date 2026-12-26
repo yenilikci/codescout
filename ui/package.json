@@ -1,0 +1,35 @@
+{
+  "name": "codescout-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "tsc -p . --runExternalCode && oxlint src vite.config.ts && oxfmt --check && vitest run"
+  },
+  "dependencies": {
+    "@usevibejs/contract": "^0.1.0",
+    "@usevibejs/ui": "^0.1.0",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.7.3",
+    "valibot": "1.5.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@usevibejs/compiler": "^0.1.0",
+    "@usevibejs/language-tools": "^0.1.0",
+    "jsdom": "30.1.3",
+    "oxfmt": "0.73.0",
+    "oxlint": "1.88.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "7.1.0-dev.20261015.1",
+    "vite": "8.3.4",
+    "vitest": "5.0.5"
+  },
+  "overrides": {
+    "typescript": "$typescript"
+  },
+  "engines": {
+    "node": "^24.15.0 || >=26"
+  }
+}

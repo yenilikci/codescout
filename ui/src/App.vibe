@@ -1,0 +1,201 @@
+<script setup lang="ts">
+import {
+  computed,
+  inject,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  useAsync,
+  useTemplateRef,
+  watch,
+} from '@usevibejs/ui';
+import { API } from './api.ts';
+import CodeView from './components/CodeView.vibe';
+import Filter from './components/Filter.vibe';
+import ResultList from './components/ResultList.vibe';
+import Alert from './components/ui/Alert.vibe';
+import AlertDescription from './components/ui/AlertDescription.vibe';
+import AlertTitle from './components/ui/AlertTitle.vibe';
+import Button from './components/ui/Button.vibe';
+import Empty from './components/ui/Empty.vibe';
+import EmptyContent from './components/ui/EmptyContent.vibe';
+import EmptyDescription from './components/ui/EmptyDescription.vibe';
+import EmptyHeader from './components/ui/EmptyHeader.vibe';
+import EmptyTitle from './components/ui/EmptyTitle.vibe';
+import InputGroup from './components/ui/InputGroup.vibe';
+import InputGroupAddon from './components/ui/InputGroupAddon.vibe';
+import InputGroupInput from './components/ui/InputGroupInput.vibe';
+import Kbd from './components/ui/Kbd.vibe';
+import Skeleton from './components/ui/Skeleton.vibe';
+
+const EXAMPLES = ['parse date', 'retry after a failure', 'validate config'];
+
+const api = inject(API)!;
+const start = new URLSearchParams(window.location.search);
+const text = ref(start.get('q') ?? '');
+const query = ref(text.value.trim());
+const kind = ref(start.get('kind') ?? '');
+const language = ref(start.get('language') ?? '');
+const chosen = ref('');
+const input = useTemplateRef<{ focus: () => void }>('input');
+
+const { data, loading } = useAsync(async (signal) => {
+  if (query.value === '') return undefined;
+  return api.search.find(
+    {
+      query: {
+        q: query.value,
+        kind: kind.value || undefined,
+        language: language.value || undefined,
+      },
+    },
+    { signal },
+  );
+});
+
+const results = computed(() => (data.value?.ok ? data.value.data : undefined));
+const failure = computed(() => {
+  if (!data.value || data.value.ok) return undefined;
+  const { code, detail } = data.value.error;
+  if (code === 'OPENSEARCH_UNREACHABLE')
+    return { title: 'OpenSearch is not running', fix: 'docker compose up -d --wait' };
+  if (code === 'INDEX_NOT_FOUND')
+    return { title: 'Nothing is indexed yet', fix: 'codescout index ~/projects' };
+  if (code === 'SEARCH_FAILED') return { title: 'The search failed', fix: detail ?? '' };
+  return { title: 'codescout does not answer', fix: 'codescout serve' };
+});
+const hits = computed(() => results.value?.hits ?? []);
+const selected = computed(() => hits.value.find((hit) => hit.id === chosen.value) ?? hits.value[0]);
+
+watch(text, (value, _previous, onCleanup) => {
+  const timer = setTimeout(() => (query.value = value.trim()), 150);
+  onCleanup(() => clearTimeout(timer));
+});
+
+// The address holds the search, so it can be reloaded, bookmarked and shared.
+watch([query, kind, language], () => {
+  const params = new URLSearchParams();
+  if (query.value) params.set('q', query.value);
+  if (kind.value) params.set('kind', kind.value);
+  if (language.value) params.set('language', language.value);
+  window.history.replaceState(null, '', params.size ? `?${params}` : window.location.pathname);
+});
+
+async function move(step: number) {
+  const index = hits.value.findIndex((hit) => hit.id === selected.value?.id);
+  const next = hits.value[index + step];
+  if (!next) return;
+  chosen.value = next.id;
+  await nextTick();
+  document.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+}
+
+function moveWithArrows(event: KeyboardEvent) {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  void move(step);
+}
+
+function focusOnSlash(event: KeyboardEvent) {
+  if (event.key !== '/' || event.target instanceof HTMLInputElement) return;
+  event.preventDefault();
+  input.value?.focus();
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', focusOnSlash);
+  input.value?.focus();
+});
+onUnmounted(() => document.removeEventListener('keydown', focusOnSlash));
+</script>
+
+<template>
+  <div class="flex h-dvh flex-col bg-background text-foreground">
+    <header class="flex flex-col gap-3 border-b px-4 py-3">
+      <div class="flex items-center gap-4">
+        <h1 class="font-mono text-base font-semibold max-sm:sr-only">
+          code<span class="text-primary">scout</span>
+        </h1>
+        <InputGroup class="max-w-3xl">
+          <InputGroupInput
+            ref="input"
+            v-model="text"
+            type="search"
+            aria-label="Search code"
+            placeholder="A name, or what the code does"
+            autocomplete="off"
+            spellcheck="false"
+            @keydown="moveWithArrows"
+          />
+          <InputGroupAddon align="inline-end" class="max-sm:hidden"><Kbd>/</Kbd></InputGroupAddon>
+        </InputGroup>
+      </div>
+      <div v-if="query && results" class="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <Filter v-model="kind" label="Kind" :counts="results.kinds" />
+        <Filter v-model="language" label="Language" :counts="results.languages" />
+      </div>
+    </header>
+
+    <main class="flex min-h-0 flex-1 flex-col">
+      <Empty v-if="!query">
+        <EmptyHeader>
+          <EmptyTitle>Search your repositories</EmptyTitle>
+          <EmptyDescription>
+            Type a name in any style: sendWithRetry also finds send_with_retry. Or describe what the
+            code does.
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent class="flex-row flex-wrap justify-center">
+          <Button
+            v-for="example in EXAMPLES"
+            :key="example"
+            size="sm"
+            variant="outline"
+            @click="text = example"
+            >{{ example }}</Button
+          >
+        </EmptyContent>
+      </Empty>
+
+      <div v-else-if="failure" class="p-4">
+        <Alert variant="destructive" class="max-w-2xl">
+          <AlertTitle>{{ failure.title }}</AlertTitle>
+          <AlertDescription
+            ><code class="font-mono">{{ failure.fix }}</code></AlertDescription
+          >
+        </Alert>
+      </div>
+
+      <div v-else-if="!results" class="grid max-w-md gap-2 p-4" aria-label="Loading">
+        <Skeleton v-for="n in 6" :key="n" class="h-12" />
+      </div>
+
+      <Empty v-else-if="!selected">
+        <EmptyHeader>
+          <EmptyTitle>No results</EmptyTitle>
+          <EmptyDescription>
+            {{ kind || language ? 'Turn off a filter, or try' : 'Try' }} fewer or other words.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+
+      <div
+        v-else
+        class="grid min-h-0 flex-1 max-md:grid-rows-[2fr_3fr] md:grid-cols-[minmax(18rem,26rem)_1fr]"
+        :aria-busy="loading"
+      >
+        <nav aria-label="Results" class="min-h-0 overflow-y-auto border-r max-md:border-b">
+          <p role="status" class="px-5 pt-3 text-xs text-muted-foreground">
+            {{ results.total.toLocaleString('en') }}
+            {{ results.total === 1 ? 'result' : 'results'
+            }}<template v-if="results.total > hits.length">, best {{ hits.length }} shown</template>
+          </p>
+          <ResultList :hits="hits" :selected="selected.id" @select="chosen = $event" />
+        </nav>
+        <CodeView :hit="selected" />
+      </div>
+    </main>
+  </div>
+</template>
