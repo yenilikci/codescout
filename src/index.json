@@ -1,0 +1,63 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+      "tokenizer": {
+        "identifiers": { "type": "pattern", "pattern": "[^\\p{L}\\p{N}_$]+" }
+      },
+      "filter": {
+        "split_and_keep": {
+          "type": "word_delimiter_graph",
+          "preserve_original": true,
+          "split_on_numerics": false
+        },
+        "split": {
+          "type": "word_delimiter_graph",
+          "split_on_numerics": false
+        }
+      },
+      "analyzer": {
+        "code_index": {
+          "tokenizer": "identifiers",
+          "filter": ["split_and_keep", "flatten_graph", "lowercase", "kstem"]
+        },
+        "code_search": {
+          "tokenizer": "identifiers",
+          "filter": ["split", "lowercase", "kstem"]
+        }
+      },
+      "normalizer": {
+        "lowercase": { "type": "custom", "filter": ["lowercase"] }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "path": {
+        "type": "keyword",
+        "fields": {
+          "words": { "type": "text", "analyzer": "code_index", "search_analyzer": "code_search" }
+        }
+      },
+      "language": { "type": "keyword" },
+      "kind": { "type": "keyword" },
+      "name": {
+        "type": "text",
+        "analyzer": "code_index",
+        "search_analyzer": "code_search",
+        "fields": {
+          "exact": { "type": "keyword", "normalizer": "lowercase", "ignore_above": 256 }
+        }
+      },
+      "container": { "type": "text", "analyzer": "code_index", "search_analyzer": "code_search" },
+      "doc": { "type": "text", "analyzer": "code_index", "search_analyzer": "code_search" },
+      "code": { "type": "text", "analyzer": "code_index", "search_analyzer": "code_search" },
+      "start_line": { "type": "integer" },
+      "end_line": { "type": "integer" },
+      "revision": { "type": "keyword" },
+      "file_chunks": { "type": "integer" }
+    }
+  }
+}

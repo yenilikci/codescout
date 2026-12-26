@@ -1,0 +1,25 @@
+services:
+  opensearch:
+    image: opensearchproject/opensearch:3.10.1
+    environment:
+      discovery.type: single-node
+      # No login and no TLS: for local use only. The port below is bound to
+      # 127.0.0.1 so that nobody else on the network can reach it.
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      # On a disk that is over 90% full, OpenSearch refuses to place new
+      # indices. Fine to turn off on a laptop, never in production.
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - data:/usr/share/opensearch/data
+    healthcheck:
+      test: curl -fsS "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=1s"
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+volumes:
+  data:

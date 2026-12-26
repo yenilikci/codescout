@@ -1,0 +1,381 @@
+//! Splits a source file into searchable chunks: one per function, type or
+//! constant, plus one `module` chunk for the code that is left over.
+
+use std::{ops::Range, path::Path};
+
+use tree_sitter::{LanguageError, Node, Parser, Tree};
+
+/// Change this when the chunks of an unchanged file would differ, so that
+/// existing files are indexed again.
+pub(crate) const FORMAT: u32 = 2;
+
+pub(crate) const LANGUAGES: [&str; 3] = ["rust", "typescript", "javascript"];
+
+pub(crate) const KINDS: [&str; 10] = [
+    "module",
+    "function",
+    "class",
+    "struct",
+    "enum",
+    "trait",
+    "interface",
+    "type",
+    "macro",
+    "constant",
+];
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Chunk {
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
+    /// The class, trait or `impl` type a method belongs to.
+    pub(crate) container: Option<String>,
+    /// The comments directly above the declaration.
+    pub(crate) doc: String,
+    pub(crate) code: String,
+    pub(crate) start_line: usize,
+    pub(crate) end_line: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Grammar {
+    Rust,
+    TypeScript,
+    Tsx,
+    JavaScript,
+}
+
+impl Grammar {
+    pub(crate) fn from_path(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()? {
+            "rs" => Some(Self::Rust),
+            "ts" | "mts" | "cts" => Some(Self::TypeScript),
+            "tsx" => Some(Self::Tsx),
+            "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn language(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::TypeScript | Self::Tsx => "typescript",
+            Self::JavaScript => "javascript",
+        }
+    }
+
+    fn parse(self, source: &str) -> Result<Option<Tree>, LanguageError> {
+        let language = match self {
+            Self::Rust => tree_sitter_rust::LANGUAGE,
+            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
+            Self::JavaScript => tree_sitter_javascript::LANGUAGE,
+        };
+        let mut parser = Parser::new();
+        parser.set_language(&language.into())?;
+        Ok(parser.parse(source, None))
+    }
+}
+
+/// Always returns at least the `module` chunk, so every file has a document.
+pub(crate) fn split(
+    grammar: Grammar,
+    file_stem: &str,
+    source: &str,
+) -> Result<Vec<Chunk>, LanguageError> {
+    let mut chunks = vec![Chunk {
+        kind: "module",
+        name: file_stem.to_owned(),
+        container: None,
+        doc: String::new(),
+        code: source.to_owned(),
+        start_line: 1,
+        end_line: source.lines().count().max(1),
+    }];
+    // For each chunk: where it starts, and the parts that became other chunks.
+    let mut cuts: Vec<(usize, Vec<Range<usize>>)> = vec![(0, Vec::new())];
+
+    let tree = grammar.parse(source)?;
+    // An explicit stack: deeply nested generated code would overflow recursion.
+    let mut stack: Vec<(Node<'_>, usize, Option<&str>)> = tree
+        .iter()
+        .map(|tree| (tree.root_node(), 0, None))
+        .collect();
+
+    while let Some((node, mut parent, mut container)) = stack.pop() {
+        if let Some((kind, name)) = declaration(node) {
+            let outer = with_export(node);
+            let (doc, whole) = doc_and_range(outer, source);
+            cuts[parent].1.push(whole);
+            let start = with_indent(outer.start_byte(), source);
+            chunks.push(Chunk {
+                kind,
+                name: source[name.byte_range()].to_owned(),
+                container: container.map(ToOwned::to_owned),
+                doc,
+                code: source[start..node.end_byte()].to_owned(),
+                start_line: outer.start_position().row + 1,
+                end_line: node.end_position().row + 1,
+            });
+            cuts.push((start, Vec::new()));
+            // Only the methods of a class or trait become chunks of their own.
+            // A function keeps everything inside it.
+            if !matches!(kind, "class" | "trait") {
+                continue;
+            }
+            parent = chunks.len() - 1;
+            container = Some(&source[name.byte_range()]);
+        } else if node.kind() == "impl_item" {
+            container = node
+                .child_by_field_name("type")
+                .map(|ty| &source[ty.byte_range()]);
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.children(&mut cursor).collect();
+        stack.extend(children.into_iter().rev().map(|c| (c, parent, container)));
+    }
+
+    for (chunk, (offset, ranges)) in chunks.iter_mut().zip(cuts) {
+        if !ranges.is_empty() {
+            chunk.code = blank_out(&chunk.code, offset, ranges);
+        }
+    }
+    Ok(chunks)
+}
+
+/// The kind and name node, if this node declares something worth finding.
+fn declaration(node: Node<'_>) -> Option<(&'static str, Node<'_>)> {
+    let kind = match node.kind() {
+        "function_item"
+        | "function_signature_item"
+        | "function_declaration"
+        | "generator_function_declaration"
+        | "method_definition" => "function",
+        "class_declaration" | "abstract_class_declaration" => "class",
+        "struct_item" | "union_item" => "struct",
+        "enum_item" | "enum_declaration" => "enum",
+        "trait_item" => "trait",
+        "interface_declaration" => "interface",
+        "type_item" | "type_alias_declaration" => "type",
+        "macro_definition" => "macro",
+        "const_item" | "static_item" => "constant",
+        "variable_declarator" => {
+            if node.child_by_field_name("name")?.kind() != "identifier" {
+                return None; // destructuring
+            }
+            if has_function_value(node) {
+                "function"
+            } else if node.parent()?.parent()?.kind() == "export_statement" {
+                "constant"
+            } else {
+                return None;
+            }
+        }
+        "public_field_definition" | "field_definition" if has_function_value(node) => "function",
+        _ => return None,
+    };
+    let name = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("property"))?;
+    Some((kind, name))
+}
+
+fn has_function_value(node: Node<'_>) -> bool {
+    node.child_by_field_name("value").is_some_and(|value| {
+        matches!(
+            value.kind(),
+            "arrow_function" | "function_expression" | "generator_function"
+        )
+    })
+}
+
+/// The whole statement: `export const f = ...`, not only `f = ...`.
+fn with_export(node: Node<'_>) -> Node<'_> {
+    let mut outer = node;
+    while let Some(parent) = outer.parent().filter(|parent| {
+        matches!(
+            parent.kind(),
+            "lexical_declaration" | "variable_declaration" | "export_statement"
+        )
+    }) {
+        outer = parent;
+    }
+    outer
+}
+
+/// Moves back over the spaces before the first line, so that it lines up with
+/// the lines below it.
+fn with_indent(start: usize, source: &str) -> usize {
+    let before = &source[..start];
+    before.trim_end_matches([' ', '\t']).len()
+}
+
+/// The comments directly above a declaration, and the bytes both cover.
+fn doc_and_range(outer: Node<'_>, source: &str) -> (String, Range<usize>) {
+    let mut comments = Vec::new();
+    let mut first = outer;
+    while let Some(previous) = first.prev_sibling() {
+        let is_comment = matches!(
+            previous.kind(),
+            "comment" | "line_comment" | "block_comment"
+        );
+        // Rust doc comments include their line break, so the node's own end
+        // position can be one row too far.
+        let text = source[previous.byte_range()].trim_end();
+        let last_row = previous.start_position().row + text.matches('\n').count();
+        let is_adjacent = first.start_position().row <= last_row + 1;
+        if !is_adjacent || !(is_comment || previous.kind() == "attribute_item") {
+            break;
+        }
+        if is_comment {
+            comments.push(text);
+        }
+        first = previous;
+    }
+    comments.reverse();
+    (comments.join("\n"), first.start_byte()..outer.end_byte())
+}
+
+/// Removes `ranges` but keeps their line breaks, so line numbers stay right.
+fn blank_out(code: &str, offset: usize, mut ranges: Vec<Range<usize>>) -> String {
+    ranges.sort_by_key(|range| range.start);
+    let mut kept = String::with_capacity(code.len());
+    let mut position = 0;
+    for range in ranges {
+        let start = range.start.saturating_sub(offset).max(position);
+        let end = range.end.saturating_sub(offset).clamp(start, code.len());
+        kept.push_str(&code[position..start]);
+        kept.extend(code[start..end].matches('\n'));
+        position = end;
+    }
+    kept.push_str(&code[position..]);
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(chunks: &[Chunk]) -> Vec<(&str, &str, Option<&str>, usize)> {
+        chunks
+            .iter()
+            .map(|c| {
+                (
+                    c.kind,
+                    c.name.as_str(),
+                    c.container.as_deref(),
+                    c.start_line,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn splits_rust() {
+        let source = r"//! Crate docs.
+
+/// Retries a call.
+/// Twice.
+#[inline]
+pub fn retry() {
+    fn nested() {}
+}
+
+struct Client { url: String }
+
+impl<T> Client<T> {
+    // Sends it.
+    fn send(&self) {}
+}
+
+trait Store { fn get(&self); }
+static LEFT: u8 = 1;
+use std::fs;
+";
+        let chunks = split(Grammar::Rust, "client", source).unwrap();
+        assert_eq!(
+            summary(&chunks),
+            [
+                ("module", "client", None, 1),
+                ("function", "retry", None, 6),
+                ("struct", "Client", None, 10),
+                ("function", "send", Some("Client<T>"), 14),
+                ("trait", "Store", None, 17),
+                ("function", "get", Some("Store"), 17),
+                ("constant", "LEFT", None, 18),
+            ]
+        );
+        assert_eq!(chunks[1].doc, "/// Retries a call.\n/// Twice.");
+        assert!(chunks[1].code.contains("nested"));
+        assert_eq!(chunks[3].doc, "// Sends it.");
+        assert_eq!(chunks[3].code, "    fn send(&self) {}");
+        assert!(!chunks[4].code.contains("get"));
+
+        let module = &chunks[0].code;
+        assert!(module.contains("use std::fs") && !module.contains("retry"));
+        assert_eq!(module.lines().count(), source.lines().count());
+    }
+
+    #[test]
+    fn splits_typescript() {
+        let source = r#"import { x } from "y";
+
+/** Waits, then calls. */
+export const debounce = (fn: () => void) => { const local = () => 1; };
+export const LIMIT = 3, OTHER = 4;
+const hidden = 5;
+const { a } = x;
+
+export default class Queue<T> {
+  size = 0;
+  // Adds one.
+  push(item: T) { this.size++; }
+  drain = async () => {};
+}
+interface Options { ms: number }
+type Id = string;
+test("works", () => { expect(hidden).toBe(5); });
+"#;
+        let chunks = split(Grammar::TypeScript, "queue", source).unwrap();
+        assert_eq!(
+            summary(&chunks),
+            [
+                ("module", "queue", None, 1),
+                ("function", "debounce", None, 4),
+                ("constant", "LIMIT", None, 5),
+                ("constant", "OTHER", None, 5),
+                ("class", "Queue", None, 9),
+                ("function", "push", Some("Queue"), 12),
+                ("function", "drain", Some("Queue"), 13),
+                ("interface", "Options", None, 15),
+                ("type", "Id", None, 16),
+            ]
+        );
+        assert_eq!(chunks[1].doc, "/** Waits, then calls. */");
+        assert!(chunks[1].code.starts_with("export const debounce"));
+        assert!(chunks[4].code.contains("size = 0") && !chunks[4].code.contains("push"));
+        let last = chunks[0].code.lines().nth(16).unwrap();
+        assert!(last.starts_with("test(\"works\""));
+    }
+
+    #[test]
+    fn a_blank_line_separates_a_comment_from_a_declaration() {
+        let chunks = split(Grammar::JavaScript, "a", "// Licence\n\nfunction f() {}\n").unwrap();
+        assert_eq!(chunks[1].doc, "");
+        assert!(chunks[0].code.contains("Licence"));
+    }
+
+    #[test]
+    fn broken_and_empty_files_still_give_a_module() {
+        for source in ["", "fn (((", "é ünï }}}"] {
+            let chunks = split(Grammar::Rust, "x", source).unwrap();
+            assert_eq!(chunks[0].kind, "module");
+        }
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let source = format!("x = {}1{};", "[".repeat(50_000), "]".repeat(50_000));
+        assert_eq!(split(Grammar::JavaScript, "x", &source).unwrap().len(), 1);
+    }
+}

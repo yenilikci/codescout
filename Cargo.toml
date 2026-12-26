@@ -1,0 +1,55 @@
+[package]
+name = "codescout"
+version = "0.1.0"
+edition = "2024"
+# Oldest Rust this crate supports; scripts/check.sh checks it. The `ignore`
+# crate needs 1.88.
+rust-version = "1.88"
+description = "Code search for your own repositories, built on OpenSearch and tree-sitter"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/yenilikci/codescout"
+readme = "README.md"
+# Up to 5 each; categories must be crates.io slugs: https://crates.io/category_slugs
+keywords = ["opensearch", "search", "tree-sitter", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+# Only these files go into the published crate.
+include = ["src/**", "tests/**", "build.rs", "LICENSE-*", "README.md", "CHANGELOG.md"]
+publish = false
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+ignore = "0.4.30"
+opensearch = { version = "2.4.0", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", default-features = false, features = ["macros", "net", "rt", "time"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
+tree-sitter = "0.26.13"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+allow_attributes_without_reason = "deny"
+# Noisy on small helpers; add #[must_use] where ignoring a result is a bug.
+must_use_candidate = "allow"
+
+# Smaller, faster binary.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
