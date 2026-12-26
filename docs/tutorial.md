@@ -2,7 +2,7 @@
 
 Nine short chapters. Each one takes a problem that real search systems have, shows the code that solves it, and ends with something to try.
 
-Start OpenSearch and index any folder with Rust, TypeScript or JavaScript in it:
+Start OpenSearch and index any folder with Rust, TypeScript, JavaScript or vibe.js in it:
 
 ```sh
 docker compose up -d --wait
@@ -18,6 +18,8 @@ codescout makes one document per function, type or constant. [`src/chunk.rs`](..
 - The comment above a function goes into its own field, `doc`. It is often the only text written in the words people search with.
 - A method gets a `container`, the class or `impl` it belongs to, so "JobQueue push" can match both words.
 - What is left over (imports, top-level calls, tests written as calls) becomes one `module` document. Nothing in a file is unsearchable, and every file has at least one document. Chapter 5 relies on that.
+
+A `.vibe` component holds TypeScript, a template and styles in one file. No second parser is needed: `only_script` replaces everything outside `<script>` with spaces and hands the rest to the TypeScript grammar. Spaces, and not a shorter text, because then every position in the tree still fits the original file. The template stays searchable in a `component` document.
 
 **Try it:** `declaration` does not know about `mod` blocks or `export default` expressions. Add one, raise `FORMAT`, and index again.
 

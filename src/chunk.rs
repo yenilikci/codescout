@@ -1,7 +1,7 @@
 //! Splits a source file into searchable chunks: one per function, type or
-//! constant, plus one `module` chunk for the code that is left over.
+//! constant, plus one `module` or `component` chunk for what is left over.
 
-use std::{ops::Range, path::Path};
+use std::{borrow::Cow, ops::Range, path::Path};
 
 use tree_sitter::{LanguageError, Node, Parser, Tree};
 
@@ -9,10 +9,11 @@ use tree_sitter::{LanguageError, Node, Parser, Tree};
 /// existing files are indexed again.
 pub(crate) const FORMAT: u32 = 2;
 
-pub(crate) const LANGUAGES: [&str; 3] = ["rust", "typescript", "javascript"];
+pub(crate) const LANGUAGES: [&str; 4] = ["rust", "typescript", "javascript", "vibe"];
 
-pub(crate) const KINDS: [&str; 10] = [
+pub(crate) const KINDS: [&str; 11] = [
     "module",
+    "component",
     "function",
     "class",
     "struct",
@@ -28,7 +29,7 @@ pub(crate) const KINDS: [&str; 10] = [
 pub(crate) struct Chunk {
     pub(crate) kind: &'static str,
     pub(crate) name: String,
-    /// The class, trait or `impl` type a method belongs to.
+    /// The class, trait, `impl` type or component a function belongs to.
     pub(crate) container: Option<String>,
     /// The comments directly above the declaration.
     pub(crate) doc: String,
@@ -43,6 +44,8 @@ pub(crate) enum Grammar {
     TypeScript,
     Tsx,
     JavaScript,
+    /// A vibe.js component: a TypeScript block next to a template and styles.
+    Vibe,
 }
 
 impl Grammar {
@@ -52,6 +55,7 @@ impl Grammar {
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
             "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
+            "vibe" => Some(Self::Vibe),
             _ => None,
         }
     }
@@ -61,30 +65,40 @@ impl Grammar {
             Self::Rust => "rust",
             Self::TypeScript | Self::Tsx => "typescript",
             Self::JavaScript => "javascript",
+            Self::Vibe => "vibe",
         }
     }
 
     fn parse(self, source: &str) -> Result<Option<Tree>, LanguageError> {
         let language = match self {
             Self::Rust => tree_sitter_rust::LANGUAGE,
-            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            Self::TypeScript | Self::Vibe => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
             Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
             Self::JavaScript => tree_sitter_javascript::LANGUAGE,
         };
         let mut parser = Parser::new();
         parser.set_language(&language.into())?;
-        Ok(parser.parse(source, None))
+        let source = match self {
+            Self::Vibe => Cow::Owned(only_script(source)),
+            _ => Cow::Borrowed(source),
+        };
+        Ok(parser.parse(source.as_ref(), None))
     }
 }
 
-/// Always returns at least the `module` chunk, so every file has a document.
+/// Always returns at least the chunk of the file itself, so every file has a
+/// document.
 pub(crate) fn split(
     grammar: Grammar,
     file_stem: &str,
     source: &str,
 ) -> Result<Vec<Chunk>, LanguageError> {
+    let (kind, component) = match grammar {
+        Grammar::Vibe => ("component", Some(file_stem)),
+        _ => ("module", None),
+    };
     let mut chunks = vec![Chunk {
-        kind: "module",
+        kind,
         name: file_stem.to_owned(),
         container: None,
         doc: String::new(),
@@ -99,7 +113,7 @@ pub(crate) fn split(
     // An explicit stack: deeply nested generated code would overflow recursion.
     let mut stack: Vec<(Node<'_>, usize, Option<&str>)> = tree
         .iter()
-        .map(|tree| (tree.root_node(), 0, None))
+        .map(|tree| (tree.root_node(), 0, component))
         .collect();
 
     while let Some((node, mut parent, mut container)) = stack.pop() {
@@ -141,6 +155,26 @@ pub(crate) fn split(
         }
     }
     Ok(chunks)
+}
+
+/// Replaces everything outside the `<script>` blocks with spaces. Every byte
+/// keeps its position, so the tree also fits the original source.
+///
+/// shortcut: the tags must stand on lines of their own, as formatters write
+/// them; use the vibe.js grammar if that is not enough.
+fn only_script(source: &str) -> String {
+    let mut script = String::with_capacity(source.len());
+    let mut inside = false;
+    for line in source.split_inclusive('\n') {
+        inside &= !line.starts_with("</script");
+        if inside {
+            script.push_str(line);
+        } else {
+            script.extend(line.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }));
+        }
+        inside |= line.starts_with("<script") && !line.contains("</script");
+    }
+    script
 }
 
 /// The kind and name node, if this node declares something worth finding.
@@ -356,6 +390,40 @@ test("works", () => { expect(hidden).toBe(5); });
         assert!(chunks[4].code.contains("size = 0") && !chunks[4].code.contains("push"));
         let last = chunks[0].code.lines().nth(16).unwrap();
         assert!(last.starts_with("test(\"works\""));
+    }
+
+    #[test]
+    fn splits_a_vibe_component() {
+        let source = r#"<script setup lang="ts">
+const { label } = defineProps<{ label: string }>();
+
+// Copies "é".
+const copy = async () => {};
+</script>
+
+<template>
+  <button @click="copy">{{ label }} é</button>
+</template>
+
+<script lang="ts">
+export type Size = 'sm';
+</script>
+"#;
+        let chunks = split(Grammar::Vibe, "CopyButton", source).unwrap();
+        assert_eq!(
+            summary(&chunks),
+            [
+                ("component", "CopyButton", None, 1),
+                ("function", "copy", Some("CopyButton"), 5),
+                ("type", "Size", Some("CopyButton"), 13),
+            ]
+        );
+        assert_eq!(chunks[1].doc, "// Copies \"é\".");
+        assert_eq!(chunks[2].code, "export type Size = 'sm';");
+        let component = &chunks[0].code;
+        assert!(component.contains("defineProps") && component.contains("<button"));
+        assert!(!component.contains("async"));
+        assert_eq!(component.lines().count(), source.lines().count());
     }
 
     #[test]

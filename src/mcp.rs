@@ -38,9 +38,9 @@ struct Server {
 struct SearchInput {
     /// A name in any style (sendWithRetry also finds `send_with_retry`), or a few words about what the code does.
     query: String,
-    /// Only this kind: function, class, struct, enum, trait, interface, type, macro, constant or module.
+    /// Only this kind: component, function, class, struct, enum, trait, interface, type, macro, constant or module.
     kind: Option<String>,
-    /// Only this language: rust, typescript or javascript.
+    /// Only this language: rust, typescript, javascript or vibe (`.vibe` components).
     language: Option<String>,
     /// Search every indexed project, not only the current one. Set this only when the user asks about their other projects.
     #[serde(default)]
@@ -65,7 +65,7 @@ pub(crate) async fn run(index: Index, root: &Path) -> Result<(), Error> {
 
 #[tool_router]
 impl Server {
-    /// Finds functions, types and constants, best match first. Returns `path:line`, the lines of the whole declaration, and the matching line.
+    /// Finds functions, types, constants and vibe.js components, best match first. Returns `path:line`, the lines of the whole declaration, and the matching line.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn search(
         &self,

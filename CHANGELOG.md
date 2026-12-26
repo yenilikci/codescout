@@ -5,5 +5,6 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 - Index Rust, TypeScript and JavaScript files, search them, and measure search quality.
+- Index vibe.js components: `.vibe` files.
 - Web interface: `codescout serve`.
 - MCP server for coding agents: `codescout mcp`.

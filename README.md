@@ -52,7 +52,7 @@ codescout serve                       # http://localhost:7700, from this directo
 
 It is built with [vibe.js](https://vibejs.org) and [vibecn](https://vibecn.dev). Press `/` to search and the arrow keys to move through the results. **Copy path** copies `file:line`, ready to paste into a coding agent or an editor. The server answers this computer only.
 
-It reads Rust, TypeScript and JavaScript. It leaves out hidden files, files that `.gitignore` excludes, and files over 1 MB.
+It reads Rust, TypeScript, JavaScript and `.vibe` components. It leaves out hidden files, files that `.gitignore` excludes, and files over 1 MB.
 
 > [!WARNING]
 > `compose.yaml` turns off login and encryption, and accepts connections from this computer only. Do not use it on a server.
