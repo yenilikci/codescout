@@ -4,8 +4,9 @@
 
 use std::{
     fs,
+    io::{BufRead, BufReader, Lines, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, ChildStdout, Command, Output, Stdio},
 };
 
 use opensearch::{
@@ -13,7 +14,7 @@ use opensearch::{
     http::transport::Transport,
     indices::{IndicesCreateParts, IndicesDeleteParts},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn url() -> String {
     std::env::var("OPENSEARCH_URL").unwrap_or_else(|_| "http://localhost:9200".to_owned())
@@ -176,4 +177,143 @@ async fn another_programs_index_is_never_deleted() {
     assert!(errors.contains("was not created by codescout"), "{errors}");
 
     delete_index(index).await;
+}
+
+/// A coding agent's side of the MCP connection.
+struct Agent {
+    process: Child,
+    answers: Lines<BufReader<ChildStdout>>,
+    last_id: u32,
+}
+
+impl Agent {
+    fn connect(index: &str, root: &Path) -> Self {
+        Self::connect_to(&url(), index, root)
+    }
+
+    fn connect_to(url: &str, index: &str, root: &Path) -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_codescout"))
+            .args(["--url", url, "--index", index, "mcp"])
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let answers = BufReader::new(process.stdout.take().unwrap()).lines();
+        let mut agent = Self {
+            process,
+            answers,
+            last_id: 0,
+        };
+        agent.send(
+            &json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" }
+        } }),
+        );
+        assert_eq!(agent.receive()["result"]["serverInfo"]["name"], "codescout");
+        agent.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        agent
+    }
+
+    fn send(&mut self, message: &Value) {
+        writeln!(self.process.stdin.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    fn receive(&mut self) -> Value {
+        serde_json::from_str(&self.answers.next().unwrap().unwrap()).unwrap()
+    }
+
+    /// Every request needs its own id, or the server ignores it.
+    fn request(&mut self, method: &str, params: &Value) {
+        self.last_id += 1;
+        let id = self.last_id;
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+    }
+
+    fn call(&mut self, arguments: &Value) {
+        let params = json!({ "name": "search", "arguments": arguments });
+        self.request("tools/call", &params);
+    }
+
+    /// The text of the next answer, and whether it is an error.
+    fn text(&mut self) -> (String, bool) {
+        let answer = self.receive();
+        let result = &answer["result"];
+        let text = result["content"][0]["text"].as_str();
+        let text = text.unwrap_or_else(|| panic!("{answer}")).to_owned();
+        (text, result["isError"] == true)
+    }
+
+    fn search(&mut self, arguments: &Value) -> (String, bool) {
+        self.call(arguments);
+        self.text()
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        // Without its input, the server must stop by itself.
+        drop(self.process.stdin.take());
+        let _ = self.process.wait();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs OpenSearch"]
+async fn an_agent_searches_its_own_project() {
+    let index = "codescout-test-mcp";
+    delete_index(index).await;
+    let root = project("mcp");
+    let other = project("mcp-other");
+    succeed(index, &["index", other.to_str().unwrap()]);
+    fs::remove_file(root.join("queue.ts")).unwrap();
+    let mut agent = Agent::connect(index, &root);
+
+    agent.request("tools/list", &json!({}));
+    let tools = agent.receive();
+    let tool = &tools["result"]["tools"][0];
+    assert_eq!(tool["name"], "search");
+    assert_eq!(tool["inputSchema"]["required"], json!(["query"]));
+
+    // Never indexed by hand: the first search does it.
+    let (found, failed) = agent.search(&json!({ "query": "sendWithRetry" }));
+    assert!(
+        !failed && found.contains("client.rs:5 (function HttpClient.send_with_retry, lines 5-7)"),
+        "{found}"
+    );
+
+    // Another project shows up only when asked for.
+    let (found, _) = agent.search(&json!({ "query": "push" }));
+    assert!(found.starts_with("No results in "), "{found}");
+    let (found, _) = agent.search(&json!({ "query": "push", "everywhere": true }));
+    assert!(found.contains("JobQueue.push"), "{found}");
+
+    // The agent edits a file, then sends two searches at once.
+    fs::write(root.join("client.rs"), "fn cancel_order() {}\n").unwrap();
+    agent.call(&json!({ "query": "cancelOrder" }));
+    agent.call(&json!({ "query": "cancelOrder" }));
+    for _ in 0..2 {
+        let (found, failed) = agent.text();
+        assert!(
+            !failed && found.contains("function cancel_order"),
+            "{found}"
+        );
+    }
+
+    let (message, failed) = agent.search(&json!({ "query": "x", "kind": "method" }));
+    assert!(failed && message.contains("Use one of"), "{message}");
+
+    drop(agent);
+    delete_index(index).await;
+}
+
+#[test]
+fn an_agent_is_told_when_opensearch_is_down() {
+    let root = project("mcp-down");
+    // Port 9 is reserved, and nothing listens there.
+    let mut agent = Agent::connect_to("http://127.0.0.1:9", "codescout", &root);
+    let (message, failed) = agent.search(&json!({ "query": "x" }));
+    assert!(failed && message.contains("Use grep instead"), "{message}");
 }

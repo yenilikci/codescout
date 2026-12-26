@@ -4,6 +4,7 @@ mod chunk;
 mod error;
 mod eval;
 mod index;
+mod mcp;
 mod search;
 mod serve;
 
@@ -70,6 +71,12 @@ enum Command {
         #[arg(long, default_value = "ui/dist")]
         ui: PathBuf,
     },
+    /// Offer the search to a coding agent over MCP. The agent starts this.
+    Mcp {
+        /// The project to search in, updated before every search.
+        #[arg(default_value = ".")]
+        root: PathBuf,
+    },
     /// Measure search quality with questions that have known answers.
     Eval {
         /// JSON file with the questions.
@@ -124,6 +131,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
             print_hits(&index.search(&query).await?.hits);
         }
         Command::Serve { port, ui } => serve::run(index, port, &ui).await?,
+        Command::Mcp { root } => mcp::run(index, &root).await?,
         Command::Eval { file, min_mrr } => {
             let actual = eval::run(&index, &file).await?;
             if let Some(required) = min_mrr.filter(|required| actual < *required) {
