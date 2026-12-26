@@ -1,0 +1,30 @@
+/target
+
+# Secrets: never commit these.
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+id_rsa*
+id_ecdsa*
+id_ed25519*
+credentials*.json
+.cargo/credentials*
+.netrc
+*.token
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+*.log
+
+# Web interface
+/ui/node_modules/
+/ui/dist/
