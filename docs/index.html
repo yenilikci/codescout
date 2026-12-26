@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codescout: ask your code a question</title>
+<meta name="description" content="Code search for your own repositories, built on OpenSearch and tree-sitter. This page is codescout's own source code, and codescout finds its way in it.">
+<meta name="theme-color" content="#e4e1f0">
+<meta property="og:title" content="codescout: ask your code a question">
+<meta property="og:description" content="Code search for your own repositories. This page is its own source code, and it finds its way in it.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://yenilikci.github.io/codescout/">
+<meta property="og:image" content="https://yenilikci.github.io/codescout/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/RedHatMono-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="page.js"></script>
+</head>
+<body>
+<canvas id="wall" aria-hidden="true"></canvas>
+<header>
+  <a class="name" href="#top">codescout</a>
+  <nav aria-label="Website"><a href="#how">How it works</a><a href="#install">Install</a><a href="https://github.com/yenilikci/codescout">GitHub</a></nav>
+</header>
+<main id="top">
+  <section class="ask" aria-labelledby="title">
+    <h1 id="title"><mark>codescout finds the function that does it.</mark></h1>
+    <p class="question" aria-hidden="true"><mark id="question"></mark></p>
+    <div class="answer" aria-live="polite"><p id="total"></p><ol id="hits"></ol></div>
+    <div class="desk">
+      <p>Everything behind this text is codescout’s own source code. Ask it something:</p>
+      <fieldset id="questions"><legend class="hidden">Question</legend></fieldset>
+      <button type="button" id="whole" aria-pressed="false">See the whole program</button>
+    </div>
+  </section>
+
+  <section class="intro" id="how">
+    <h2>How it works, in its own code</h2>
+    <p>Nine short chapters. Each one takes a problem that real search systems have. The code that solves it comes into view beside the text.</p>
+  </section>
+<!-- chapters -->
+<section class="chapter" data-place="2:90">
+<h2>1. What is a document?</h2>
+<p>The first decision in any search system is what one result should be. If a document is a whole file, a match in a 2,000-line file tells you little. If it is one line, the words of a question rarely meet in one place.</p>
+<p>codescout makes one document per function, type or constant. <a href="https://github.com/yenilikci/codescout/blob/5436513357d58129c903f97207827b809e9de707/src/chunk.rs"><code>src/chunk.rs</code></a> parses each file with tree-sitter and walks the syntax tree. Three details matter:</p>
+<ul><li>The comment above a function goes into its own field, <code>doc</code>. It is often the only text written in the words people search with.</li><li>A method gets a <code>container</code>, the class or <code>impl</code> it belongs to, so &quot;JobQueue push&quot; can match both words.</li><li>What is left over (imports, top-level calls, tests written as calls) becomes one <code>module</code> document. Nothing in a file is unsearchable, and every file has at least one document. Chapter 5 relies on that.</li></ul>
+<p>A <code>.vibe</code> component holds TypeScript, a template and styles in one file. No second parser is needed: <button type="button" data-go="2:164"><code>only_script</code></button> replaces everything outside <code>&lt;script&gt;</code> with spaces and hands the rest to the TypeScript grammar. Spaces, and not a shorter text, because then every position in the tree still fits the original file. The template stays searchable in a <code>component</code> document.</p>
+<p><strong>Try it:</strong> <button type="button" data-go="2:180"><code>declaration</code></button> does not know about <code>mod</code> blocks or <code>export default</code> expressions. Add one, raise <code>FORMAT</code>, and index again.</p>
+<p><strong>Known limit:</strong> tree-sitter does not look inside macro calls. A function declared inside <code>cfg_rt! { ... }</code>, as tokio does, ends up in the <code>module</code> document.
+</p>
+</section>
+<section class="chapter" data-place="1:34">
+<h2>2. Mapping: <button type="button" data-go="16:240"><code>text</code></button> or <code>keyword</code>?</h2>
+<p><a href="https://github.com/yenilikci/codescout/blob/5436513357d58129c903f97207827b809e9de707/src/index.json"><code>src/index.json</code></a> declares every field.</p>
+<ul><li><button type="button" data-go="16:240"><code>text</code></button> is split into words, for searching: <code>name</code>, <code>doc</code>, <code>code</code>.</li><li><code>keyword</code> is kept whole, for filters, exact matches and aggregations: <button type="button" data-go="2:62"><code>language</code></button>, <code>kind</code>, <code>path</code>.</li><li><code>name</code> and <code>path</code> are both. <code>name.exact</code> finds the one function called <code>push</code>, not every name that contains it.</li></ul>
+<p><code>&quot;dynamic&quot;: &quot;strict&quot;</code> makes OpenSearch reject a field it does not know. Without it a typo in a field name creates a new field, with a guessed type, and nobody notices.</p>
+<p>The type of an existing field cannot be changed. codescout stores a hash of this file in the mapping's <code>_meta</code>. If they differ, it asks for <code>--recreate</code> instead of searching with the wrong analyzers.
+</p>
+</section>
+<section class="chapter" data-place="1:4">
+<h2>3. Analyzers: <code>sendWithRetry</code> is three words</h2>
+<p>The standard analyzer sees <code>sendWithRetry</code> as one word, so a search for &quot;retry&quot; misses it. The <code>code_index</code> analyzer cuts at punctuation, then at case changes and underscores:</p>
+<pre tabindex="0"><code>curl -s 'localhost:9200/codescout/_analyze?filter_path=tokens.token' \
+  -H 'content-type: application/json' \
+  -d '{ &quot;analyzer&quot;: &quot;code_index&quot;, &quot;text&quot;: &quot;sendWithRetry(max_attempts)&quot; }'</code></pre>
+<p>There are two analyzers because the two sides have different needs:</p>
+<ul><li>When indexing, the whole word is kept next to its parts, so <code>sendwithretry</code> also matches.</li><li>When searching, only the parts are used. That makes <code>sendWithRetry</code> find <button type="button" data-go="16:59"><code>send_with_retry</code></button>.</li></ul>
+<p><code>kstem</code> reduces English word forms, so &quot;retries&quot; can find &quot;retry&quot;.</p>
+<p><strong>Try it:</strong> remove <code>kstem</code> from both analyzers and run <code>scripts/eval.sh</code> (chapter 8). Did the score drop?
+</p>
+</section>
+<section class="chapter" data-place="3:318">
+<h2>4. Bulk requests can half fail</h2>
+<p>A bulk request that answers <code>200 OK</code> may still have failed for some documents. The result of each one is in <code>items</code>. <button type="button" data-go="3:318"><code>refused</code></button> in <a href="https://github.com/yenilikci/codescout/blob/5436513357d58129c903f97207827b809e9de707/src/index.rs"><code>src/index.rs</code></a> sorts them into three groups:</p>
+<table><thead><tr><th>Status</th><th>Meaning</th><th>Action</th></tr></thead><tbody><tr><td>2xx</td><td>stored</td><td>done</td></tr><tr><td>429</td><td>OpenSearch is busy</td><td>send only these again, after a longer and longer wait</td></tr><tr><td>other</td><td>the document is wrong</td><td>stop and report it; sending it again cannot help</td></tr></tbody></table>
+<p>Sending again is safe because the id is computed from the content. The same document overwrites itself.</p>
+<p>Batches are cut by size (5 MB), not by count: 1,000 documents can be 100 KB or 100 MB.</p>
+<p>The Rust client adds a trap of its own. It returns <code>Ok</code> for a 404 or 500, and only a failed connection is an <code>Err</code>. <button type="button" data-go="8:54"><code>json</code></button> in <a href="https://github.com/yenilikci/codescout/blob/5436513357d58129c903f97207827b809e9de707/src/error.rs"><code>src/error.rs</code></a> turns an error status into an error.
+</p>
+</section>
+<section class="chapter" data-place="3:101">
+<h2>5. Keeping up with changes</h2>
+<p>Indexing everything again for one changed file is slow. <button type="button" data-go="3:101"><code>sync</code></button> compares two lists:</p>
+<ol><li>Every file gets a <button type="button" data-go="3:280"><code>revision</code></button>: a hash of its path and content.</li><li>A <code>composite</code> aggregation reads all revisions already in the index. Unlike a <code>terms</code> aggregation, it can page through any number of them.</li><li>A revision only on disk is new, so it is indexed. A revision only in the index belongs to a changed or deleted file, so it is removed.</li></ol>
+<p>The order matters: new documents go in <strong>before</strong> old ones go out. A crash in between leaves duplicates, which the next run removes. The other order would leave a gap.</p>
+<p>A crash in the middle of an upload is worse: the revision is in the index, but some of its documents are missing. That is why every document stores <code>file_chunks</code>. If the count does not match, the file is sent again. The test <button type="button" data-go="16:128"><code>a_half_indexed_file_is_repaired</code></button> deletes a document to prove it.</p>
+<p>A write is not visible to searches until the next refresh. <button type="button" data-go="3:101"><code>sync</code></button> refreshes once at the start and once at the end, not after every batch, because a refresh is expensive.
+</p>
+</section>
+<section class="chapter" data-place="4:90">
+<h2>6. The query</h2>
+<p><button type="button" data-go="4:90"><code>Query::body</code></button> in <a href="https://github.com/yenilikci/codescout/blob/5436513357d58129c903f97207827b809e9de707/src/search.rs"><code>src/search.rs</code></a> builds the query from these parts:</p>
+<ul><li><strong><code>multi_match</code></strong> searches five fields. <code>cross_fields</code> treats them as one big field, so &quot;JobQueue push&quot; matches when the first word is in <code>container</code> and the second in <code>name</code>.</li><li><strong><code>match_bool_prefix</code></strong> is for search while typing: the last word may be half finished, so <code>sendWi</code> already finds <code>sendWithRetry</code>. <code>dis_max</code> takes the better of the two scores instead of adding them.</li><li><strong><code>should</code></strong> gives extra points when the question is exactly the name.</li><li><strong><code>boosting</code></strong> halves the score of <code>module</code> documents. They are leftovers, and a declaration is the better answer. They still appear when nothing else matches.</li><li><strong><code>filter</code></strong> holds the folder. A filter answers yes or no: it does not change the score, and OpenSearch can cache it.</li></ul>
+<p>To see where a score comes from, add <code>&quot;explain&quot;: true</code> to a query.</p>
+<p>The highlighter returns the code with markers around each match. codescout picks the line with the most different matches and adds the first line of the chunk: that is how a result points to the exact line. One surprise: the highlighter trims the text it returns, so line breaks at the start disappear and the line number comes out too low. <button type="button" data-go="4:150"><code>Hit::from_json</code></button> puts them back.</p>
+<p>A <code>_score</code> only orders the results of one query. 12.0 for one question and 8.0 for another says nothing about which answer is better, so never use a fixed score as a limit.
+</p>
+</section>
+<section class="chapter" data-place="4:134:12">
+<h2>7. Filters with counts</h2>
+<p>The web interface shows how many results each kind has: <code>function 133</code>, <code>class 4</code>. A <code>terms</code> aggregation counts them in the same request as the search.</p>
+<p>There is a trap. If the chosen kind were a normal <code>filter</code>, choosing &quot;function&quot; would make every other count disappear, and there would be nothing left to switch to. A <code>post_filter</code> runs after the aggregations: it narrows the results but not the counts.</p>
+<p>The price is that OpenSearch scores documents it then throws away. That is why the folder, which has no counts, stays in <code>filter</code>.</p>
+<p><strong>Try it:</strong> the counts ignore both choices, so with &quot;rust&quot; chosen the kinds still count every language. Give each aggregation a <code>filter</code> with the other choice.
+</p>
+</section>
+<section class="chapter" data-place="7:69">
+<h2>8. Is it any good?</h2>
+<p>Without a measurement, every change to a boost is a guess: it fixes the query you are looking at and may break ten others.</p>
+<p><a href="https://github.com/yenilikci/codescout/blob/5436513357d58129c903f97207827b809e9de707/eval/questions.json"><code>eval/questions.json</code></a> has questions with known answers, about three crates this project depends on. <code>Cargo.lock</code> pins their versions, so everyone gets the same result:</p>
+<pre tabindex="0"><code>scripts/eval.sh</code></pre>
+<p>It prints the position of the first right answer to each question, and the mean reciprocal rank (MRR): 1.0 if the right answer always comes first, 0.5 if it is always second.</p>
+<p>After updating <code>tokio</code>, <code>clap</code> or <code>ignore</code>, update the versions in the questions too.</p>
+<p>This is how the query got its numbers. The first version had <code>name^4</code>, no <code>tie_breaker</code> and no <code>boosting</code>, and scored 0.539. Now it is 0.587. <code>best_fields</code> scored a little higher, 0.603, but it scores each field on its own: for &quot;Semaphore acquire&quot; it puts <code>try_acquire</code> above the method that is called exactly <code>acquire</code>. With 25 questions, such a small difference is noise: do not give up a behaviour you can explain for it.</p>
+<p>Five questions still have no right answer in the top 10. &quot;skip files larger than a size&quot; fails because the comment says &quot;ignore files above the specified limit&quot;: the same meaning in other words.</p>
+<p><strong>Try it:</strong> add five questions of your own. Write the expected answer before you look at the results, or you will only measure what already works.
+</p>
+</section>
+<section class="chapter" data-place="5:93">
+<h2>9. When an agent is the user</h2>
+<p><a href="https://github.com/yenilikci/codescout/blob/5436513357d58129c903f97207827b809e9de707/src/mcp.rs"><code>src/mcp.rs</code></a> offers the same search to coding agents over the Model Context Protocol. The query does not change. What makes a good answer does:</p>
+<ul><li><strong>Short.</strong> A person skims fifty results. An agent pays for every word of them, so it gets five, without the code but with line numbers. It can open the file itself.</li><li><strong>Fresh.</strong> An agent changes a file and searches for the change a second later. The index is updated before each search, which only the revisions of chapter 5 make fast enough.</li><li><strong>Limited.</strong> The index may hold private projects next to the one at hand. Other projects are searched only when the agent sets <code>everywhere</code>.</li><li><strong>Honest about failure.</strong> If OpenSearch is down, the answer says so and suggests grep. An empty result would tell the agent that the code does not exist.</li></ul>
+<p>Agents send several calls at once, so updates wait for each other. Two agents can still update the same project at the same time. Both add the same documents under the same ids, and <code>conflicts=proceed</code> lets both remove the same old ones.
+</p>
+</section>
+<section class="chapter">
+<h2>Where to go next</h2>
+<ul><li><strong>Zero-downtime mapping changes:</strong> <code>--recreate</code> leaves you without results until indexing ends. Build a second index next to the first, then move an alias to it in one step.</li><li><strong>Questions in other words:</strong> &quot;give up after too long&quot; shares no word with <code>timeout</code>. Store an embedding for each chunk in a <code>knn_vector</code> field and combine both result lists with a <code>hybrid</code> query. The questions of chapter 8 tell you whether it helped.</li></ul>
+</section>
+<!-- end of chapters -->
+
+  <section class="install" id="install">
+    <h2>Search your own repositories</h2>
+    <div>
+      <p>You need <a href="https://docs.docker.com/get-started/get-docker/">Docker</a> and <a href="https://rustup.rs">rustup</a>. codescout reads Rust, TypeScript, JavaScript and vibe.js components, and the index stays on your computer.</p>
+      <pre tabindex="0"><code>git clone https://github.com/yenilikci/codescout
+cd codescout
+docker compose up -d --wait
+cargo install --locked --path .
+
+codescout index ~/projects
+codescout search "read a config file"</code></pre>
+      <p><code>compose.yaml</code> turns off login and encryption, and accepts connections from this computer only. Do not use it on a server.</p>
+    </div>
+    <div>
+      <h3>Give it to your coding agent</h3>
+      <pre tabindex="0"><code>claude mcp add --scope user codescout -- codescout mcp
+codex mcp add codescout -- codescout mcp</code></pre>
+      <p>The agent searches the project it was started in, and the index is updated before each search. Results go to the agent, and so to the company behind its model: path, name and the matching line.</p>
+    </div>
+  </section>
+</main>
+<footer>
+  <p>The answers on this page were made ahead by codescout itself. GitHub Pages cannot run OpenSearch, so only the prepared questions work here.</p>
+  <p><a href="https://github.com/yenilikci/codescout">Source code</a>, MIT or Apache-2.0</p>
+</footer>
+</body>
+</html>

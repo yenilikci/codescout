@@ -83,6 +83,8 @@ scripts/check.sh   # all checks; it says what to install if a tool is missing
 
 The script runs the end-to-end tests too if OpenSearch is running. `scripts/eval.sh` measures search quality.
 
+The [website](https://yenilikci.github.io/codescout/) is in `docs/`. It shows this source code and `docs/tutorial.md`: after you commit a change to one of them, run `node scripts/site.mjs` with OpenSearch running, and commit the result.
+
 To work on the interface, run `codescout serve` and `npm --prefix ui run dev` side by side.
 
 On Windows, run the script from Git Bash. See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
