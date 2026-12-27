@@ -147,7 +147,7 @@ What it brought, as MRR on the questions of chapter 8. The second half was writt
 | | Questions 1-25 | Questions 26-50 |
 |---|---|---|
 | Words | 0.587 | 0.151 |
-| Words and meaning | @A@ | @B@ |
+| Words and meaning | 0.662 | 0.242 |
 
 What it costs: indexing is about 20 times slower, OpenSearch needs about 1 GB more memory, and it loads the model for up to a minute after each start. Searches use the words alone until then.
 
