@@ -126,6 +126,33 @@ async fn index_follows_the_files() {
 
 #[tokio::test]
 #[ignore = "needs OpenSearch"]
+async fn finds_code_by_meaning() {
+    let index = "codescout-test-meaning";
+    delete_index(index).await;
+    let root = project("meaning");
+    succeed(index, &["index", root.to_str().unwrap()]);
+
+    // No word of the question is in the code, its comment or its path.
+    let found = succeed(index, &["search", "repeat when something went wrong"]);
+    let first = found.lines().nth(1).unwrap_or_default();
+    assert!(first.contains("HttpClient.send_with_retry"), "{found}");
+
+    // The filter also applies to what the model finds.
+    let filter = ["--path", root.to_str().unwrap(), "--lang", "typescript"];
+    let found = succeed(
+        index,
+        &[&["search", "repeat when it went wrong"], &filter[..]].concat(),
+    );
+    assert!(
+        found.contains("queue.ts") && !found.contains("client.rs"),
+        "{found}"
+    );
+
+    delete_index(index).await;
+}
+
+#[tokio::test]
+#[ignore = "needs OpenSearch"]
 async fn a_half_indexed_file_is_repaired() {
     let index = "codescout-test-repair";
     delete_index(index).await;

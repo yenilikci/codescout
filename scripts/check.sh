@@ -20,7 +20,7 @@ cargo clippy --all-targets --all-features --locked
 cargo test --all-features --locked
 url="${OPENSEARCH_URL:-http://localhost:9200}"
 if curl -fsS "$url" > /dev/null 2>&1; then
-  cargo test --all-features --locked --test end_to_end -- --ignored
+  cargo test --all-features --locked --test end_to_end -- --ignored --test-threads 1
 else
   echo "Skipped the end-to-end tests: no OpenSearch at $url; start it with: docker compose up -d --wait"
 fi

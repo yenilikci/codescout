@@ -17,6 +17,11 @@ use crate::{
 pub(crate) const MATCH_START: char = '\u{e000}';
 pub(crate) const MATCH_END: char = '\u{e001}';
 
+/// Shorter questions are names, which the words alone find better and faster.
+const MIN_WORDS_FOR_MEANING: usize = 3;
+/// How many results the words and the meaning each contribute.
+const CANDIDATES: usize = 100;
+
 #[derive(Debug, Default)]
 pub(crate) struct Query {
     pub(crate) text: String,
@@ -69,7 +74,18 @@ impl Index {
     pub(crate) async fn search(&self, query: &Query) -> Result<Results, Error> {
         let index = [self.name.as_str()];
         let search = self.client.search(SearchParts::Index(&index));
-        let mut response = read_json(search.body(query.body()).send().await?).await?;
+        let by_meaning = query.text.split_whitespace().count() >= MIN_WORDS_FOR_MEANING;
+        let response = read_json(search.body(query.body(by_meaning)).send().await?).await;
+        let mut response = match response {
+            // The model loads for a while after OpenSearch starts. Until then,
+            // results from the words alone are better than none.
+            Err(Error::Response { reason, .. }) if by_meaning => {
+                eprintln!("searched without the model: {reason}");
+                let search = self.client.search(SearchParts::Index(&index));
+                read_json(search.body(query.body(false)).send().await?).await?
+            }
+            response => response?,
+        };
         let hits = match response["hits"]["hits"].take() {
             Value::Array(hits) => hits,
             _ => Vec::new(),
@@ -89,7 +105,7 @@ impl Index {
 }
 
 impl Query {
-    fn body(&self) -> Value {
+    fn body(&self, by_meaning: bool) -> Value {
         // Filters do not change the score, and OpenSearch can cache them.
         let mut filters = Vec::new();
         if let Some(path) = &self.path {
@@ -105,34 +121,49 @@ impl Query {
             choices.push(json!({ "term": { "kind": kind } }));
         }
         let text = self.text.trim();
+        let mut query = json!({ "boosting": {
+            "positive": { "bool": {
+                "filter": &filters,
+                "must": { "dis_max": { "queries": [
+                    { "multi_match": {
+                        "query": text,
+                        "type": "cross_fields",
+                        "fields": ["name^2", "container^2", "doc^2", "path.words", "code"],
+                        "tie_breaker": 0.3,
+                        "minimum_should_match": "2<60%"
+                    } },
+                    // The last word may be half typed.
+                    { "match_bool_prefix": {
+                        "name": { "query": text, "operator": "and" }
+                    } }
+                ] } },
+                "should": [
+                    { "term": { "name.exact": { "value": text, "boost": 10 } } }
+                ]
+            } },
+            // Leftover code is a worse answer than a declaration.
+            "negative": { "term": { "kind": "module" } },
+            "negative_boost": 0.5
+        } });
+        if by_meaning {
+            let meaning = json!({ "query_text": text, "k": CANDIDATES, "filter": { "bool": { "filter": filters } } });
+            query = json!({ "hybrid": {
+                "queries": [query, { "neural": { "about": meaning } }],
+                "weights": [0.5, 0.5],
+                // The two scores have different scales. `min_max` moves both to
+                // 0..1 before they are added.
+                "fusion": {
+                    "window_size": CANDIDATES,
+                    "normalization": { "technique": "min_max" },
+                    "combination": { "technique": "arithmetic_mean" }
+                }
+            } });
+        }
         json!({
             "size": self.limit,
             "track_total_hits": true,
             "_source": ["path", "language", "kind", "name", "container", "start_line", "end_line", "code"],
-            "query": { "boosting": {
-                "positive": { "bool": {
-                    "filter": filters,
-                    "must": { "dis_max": { "queries": [
-                        { "multi_match": {
-                            "query": text,
-                            "type": "cross_fields",
-                            "fields": ["name^2", "container^2", "doc^2", "path.words", "code"],
-                            "tie_breaker": 0.3,
-                            "minimum_should_match": "2<60%"
-                        } },
-                        // The last word may be half typed.
-                        { "match_bool_prefix": {
-                            "name": { "query": text, "operator": "and" }
-                        } }
-                    ] } },
-                    "should": [
-                        { "term": { "name.exact": { "value": text, "boost": 10 } } }
-                    ]
-                } },
-                // Leftover code is a worse answer than a declaration.
-                "negative": { "term": { "kind": "module" } },
-                "negative_boost": 0.5
-            } },
+            "query": query,
             "post_filter": { "bool": { "filter": choices } },
             "aggs": {
                 "kinds": { "terms": { "field": "kind", "size": 20 } },

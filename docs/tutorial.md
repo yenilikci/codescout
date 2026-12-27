@@ -1,6 +1,6 @@
 # How codescout works
 
-Nine short chapters. Each one takes a problem that real search systems have, shows the code that solves it, and ends with something to try.
+Ten short chapters. Each one takes a problem that real search systems have, shows the code that solves it, and ends with something to try.
 
 Start OpenSearch and index any folder with Rust, TypeScript, JavaScript or vibe.js in it:
 
@@ -68,7 +68,7 @@ A bulk request that answers `200 OK` may still have failed for some documents. T
 
 Sending again is safe because the id is computed from the content. The same document overwrites itself.
 
-Batches are cut by size (5 MB), not by count: 1,000 documents can be 100 KB or 100 MB.
+Batches are cut by size (512 KB), not by count: 1,000 documents can be 100 KB or 100 MB. Without the model of chapter 9, batches of 5 MB would be faster.
 
 The Rust client adds a trap of its own. It returns `Ok` for a 404 or 500, and only a failed connection is an `Err`. `json` in [`src/error.rs`](../src/error.rs) turns an error status into an error.
 
@@ -128,11 +128,41 @@ After updating `tokio`, `clap` or `ignore`, update the versions in the questions
 
 This is how the query got its numbers. The first version had `name^4`, no `tie_breaker` and no `boosting`, and scored 0.539. Now it is 0.587. `best_fields` scored a little higher, 0.603, but it scores each field on its own: for "Semaphore acquire" it puts `try_acquire` above the method that is called exactly `acquire`. With 25 questions, such a small difference is noise: do not give up a behaviour you can explain for it.
 
-Five questions still have no right answer in the top 10. "skip files larger than a size" fails because the comment says "ignore files above the specified limit": the same meaning in other words.
+Those numbers are from the first 25 questions, with a search for words only. Questions in other words fail that way, and chapter 9 is about them.
 
 **Try it:** add five questions of your own. Write the expected answer before you look at the results, or you will only measure what already works.
 
-## 9. When an agent is the user
+## 9. Finding meaning
+
+"Skip files larger than a size" is answered by `max_filesize`, whose comment says "ignore files above the specified limit". No analyzer connects the two. A model does: it turns a text into 384 numbers, and texts with a similar meaning get similar numbers.
+
+The model runs inside OpenSearch, so no code leaves the computer. [`src/model.rs`](../src/model.rs) installs it. The rest is one field in `src/index.json`: a `semantic` field sends its text to the model while indexing and stores the numbers. `about` in [`src/index.rs`](../src/index.rs) writes that text. It holds the name in plain words and the comment, and the code only if there is no comment.
+
+`Query::body` then asks two questions in one `hybrid` query: which documents share the words, and which are close in meaning. Their scores have different scales, so `min_max` moves both to 0..1 before they are added. `window_size` matters here: the lowest score in the window becomes 0, so another window gives another order.
+
+Questions of one or two words skip the model. They are names, and the words alone find names better.
+
+What it brought, as MRR on the questions of chapter 8. The second half was written before the model was tried, with words that the code does not use:
+
+| | Questions 1-25 | Questions 26-50 |
+|---|---|---|
+| Words | 0.587 | 0.151 |
+| Words and meaning | @A@ | @B@ |
+
+What it costs: indexing is about 20 times slower, OpenSearch needs about 1 GB more memory, and it loads the model for up to a minute after each start. Searches use the words alone until then.
+
+Four things that were tried and left out:
+
+- The model reads the code as well as the comment. It was better at vectors alone and worse in the combination.
+- `all-MiniLM-L6-v2`, the usual first choice, was worse. The chosen model was trained on questions and answers.
+- A neural sparse model, which adds related words to each document, encoded 7 documents a second. The chosen one does 35 or more.
+- A search pipeline with a `normalization-processor` instead of `fusion`. With aggregations in the request, it ignored the window size.
+
+**Known limit:** the nearest documents are always found, however far away they are. A question of three words or more never gives an empty result.
+
+**Try it:** change the `weights` and run `scripts/eval.sh`. Then look at the questions that got worse, not only at the average.
+
+## 10. When an agent is the user
 
 [`src/mcp.rs`](../src/mcp.rs) offers the same search to coding agents over the Model Context Protocol. The query does not change. What makes a good answer does:
 
@@ -146,4 +176,5 @@ Agents send several calls at once, so updates wait for each other. Two agents ca
 ## Where to go next
 
 - **Zero-downtime mapping changes:** `--recreate` leaves you without results until indexing ends. Build a second index next to the first, then move an alias to it in one step.
-- **Questions in other words:** "give up after too long" shares no word with `timeout`. Store an embedding for each chunk in a `knn_vector` field and combine both result lists with a `hybrid` query. The questions of chapter 8 tell you whether it helped.
+- **A better reader:** a cross-encoder reads the question and a result together and orders the best 20 again. It is more exact than comparing numbers, and slower.
+- **A model for code:** the one used here was trained on prose. Models trained on code exist, but OpenSearch does not offer one ready to install.

@@ -7,10 +7,22 @@ services:
       # 127.0.0.1 so that nobody else on the network can reach it.
       DISABLE_SECURITY_PLUGIN: "true"
       DISABLE_INSTALL_DEMO_CONFIG: "true"
-      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+      # The model that finds code by meaning runs inside this node.
+      plugins.ml_commons.only_run_on_ml_node: "false"
+      # The model plugin counts garbage that Java has not collected yet, and
+      # refuses to work on an idle node. 100 turns this check off; OpenSearch
+      # still has its own limit on memory.
+      plugins.ml_commons.jvm_heap_memory_threshold: "100"
+      # Otherwise every request starts one thread per core, and they fight.
+      # This doubles the speed of indexing.
+      OMP_NUM_THREADS: "1"
       # On a disk that is over 90% full, OpenSearch refuses to place new
       # indices. Fine to turn off on a laptop, never in production.
       cluster.routing.allocation.disk.threshold_enabled: "false"
+    # Without a limit, its file cache grows until it fills all the memory that
+    # Docker may use, and Docker is slow to give memory back.
+    mem_limit: 3g
     ports:
       - "127.0.0.1:9200:9200"
     volumes:

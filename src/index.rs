@@ -17,13 +17,19 @@ use serde_json::{Value, json};
 use crate::{
     chunk::{self, Chunk, Grammar},
     error::{Error, json as read_json},
+    model,
 };
 
 const DEFINITION: &str = include_str!("index.json");
 /// Larger files are generated or minified more often than written by hand.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const BATCH_BYTES: usize = 5 * 1024 * 1024;
+/// The model needs about ten seconds for this much. If the run is stopped, the
+/// next one continues after the last batch.
+const BATCH_BYTES: usize = 512 * 1024;
 const BULK_ATTEMPTS: u32 = 6;
+const MODEL_ATTEMPTS: u32 = 60;
+/// The model reads only the start of a text, about 128 words.
+const ABOUT_CHARS: usize = 1500;
 
 #[derive(Debug)]
 pub(crate) struct Index {
@@ -50,6 +56,8 @@ struct Document {
     container: Option<String>,
     doc: String,
     code: String,
+    /// What the model reads to find this by meaning.
+    about: String,
     start_line: usize,
     end_line: usize,
     /// Identifies this content at this path. See `revision`.
@@ -93,6 +101,8 @@ impl Index {
         let mut definition: Value =
             serde_json::from_str(DEFINITION).map_err(opensearch::Error::from)?;
         definition["mappings"]["_meta"] = json!({ "codescout": fingerprint });
+        definition["mappings"]["properties"]["about"]["model_id"] =
+            model::install(&self.client).await?.into();
         let create = indices.create(IndicesCreateParts::Index(&self.name));
         read_json(create.body(definition).send().await?).await?;
         Ok(())
@@ -144,6 +154,7 @@ impl Index {
             summary.indexed += 1;
             if batch_bytes >= BATCH_BYTES {
                 self.upload(&batch).await?;
+                eprintln!("{} files indexed so far", summary.indexed);
                 batch.clear();
                 batch_bytes = 0;
             }
@@ -199,8 +210,31 @@ impl Index {
         }
     }
 
+    /// After OpenSearch starts, its model needs up to a minute to load. Until
+    /// then every new document would be refused.
+    async fn wait_for_model(&self) -> Result<(), Error> {
+        let index = [self.name.as_str()];
+        let body =
+            json!({ "size": 0, "query": { "neural": { "about": { "query_text": "x", "k": 1 } } } });
+        let mut attempt = 0;
+        loop {
+            let search = self.client.search(SearchParts::Index(&index));
+            match read_json(search.body(&body).send().await?).await {
+                Err(Error::Response { .. }) if attempt < MODEL_ATTEMPTS => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                result => return result.map(drop),
+            }
+        }
+    }
+
     /// Sends documents, and sends the ones refused with 429 again.
     async fn upload(&self, documents: &[Document]) -> Result<(), Error> {
+        if documents.is_empty() {
+            return Ok(());
+        }
+        self.wait_for_model().await?;
         let mut pending: Vec<&Document> = documents.iter().collect();
         for attempt in 0..BULK_ATTEMPTS {
             if pending.is_empty() {
@@ -303,6 +337,7 @@ fn documents(
             path: path.to_owned(),
             language: grammar.language(),
             kind: chunk.kind,
+            about: about(&chunk),
             name: chunk.name,
             container: chunk.container,
             doc: chunk.doc,
@@ -312,6 +347,41 @@ fn documents(
             revision: revision.to_owned(),
             file_chunks,
         })
+}
+
+/// The name and the comment in plain words. Code says little to a model that
+/// was trained on questions and prose, so it is used only without a comment.
+fn about(chunk: &Chunk) -> String {
+    let container = chunk.container.as_deref().unwrap_or_default();
+    let name = plain_words(&format!("{container} {}", chunk.name));
+    let doc: Vec<&str> = chunk
+        .doc
+        .lines()
+        .map(|line| line.trim_matches(|c: char| c.is_whitespace() || "/*!".contains(c)))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let text = if doc.is_empty() {
+        &chunk.code
+    } else {
+        &doc.join("\n")
+    };
+    let text: String = text.chars().take(ABOUT_CHARS).collect();
+    format!("{}. {text}", name.trim())
+}
+
+/// `sendWithRetry` and `send_with_retry` become `send With Retry` and
+/// `send with retry`.
+fn plain_words(name: &str) -> String {
+    let mut words = String::with_capacity(name.len());
+    let mut after_lowercase = false;
+    for c in name.chars() {
+        if after_lowercase && c.is_uppercase() {
+            words.push(' ');
+        }
+        words.push(if c == '_' { ' ' } else { c });
+        after_lowercase = c.is_lowercase() || c.is_numeric();
+    }
+    words
 }
 
 /// A bulk request answers 200 even when some documents failed. Returns those
@@ -368,6 +438,14 @@ mod tests {
         ] });
         let result = refused(documents.iter().collect(), &body);
         assert!(matches!(result, Err(Error::Document { .. })));
+    }
+
+    #[test]
+    fn the_model_reads_names_and_comments_in_plain_words() {
+        let source = "/// Tries again.\n///\n/** Twice. */\nfn sendWith_retry() {}\nfn b() {}\n";
+        let chunks = chunk::split(Grammar::Rust, "x", source).unwrap();
+        assert_eq!(about(&chunks[1]), "send With retry. Tries again.\nTwice.");
+        assert_eq!(about(&chunks[2]), "b. fn b() {}");
     }
 
     #[test]

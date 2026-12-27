@@ -27,6 +27,8 @@ pub(crate) enum Error {
     Outdated,
     #[error("index `{0}` was not created by codescout, so it is left alone")]
     Foreign(String),
+    #[error("the search model does not start: {0}")]
+    Model(String),
     #[error("cannot serve on port {port}: {source}")]
     Serve { port: u16, source: io::Error },
     #[error("the MCP connection failed: {0}")]

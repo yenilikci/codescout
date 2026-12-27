@@ -26,7 +26,7 @@ Filter by kind or language, and see how many results each one has:
   <img src="docs/images/filter-light.png" alt="Results for JoinSet shutdown, limited to functions, with counts for the other kinds">
 </picture>
 
-It is also a learning project. [How codescout works](docs/tutorial.md) explains, chapter by chapter, what a real search system needs: mappings, analyzers, bulk errors, incremental updates, ranking, filters with counts and measuring quality.
+It is also a learning project. [How codescout works](docs/tutorial.md) explains, chapter by chapter, what a real search system needs: mappings, analyzers, bulk errors, incremental updates, ranking, filters with counts, measuring quality and search by meaning.
 
 ## Start
 
@@ -41,6 +41,8 @@ cargo install --locked --path .
 codescout index ~/projects            # run it again after changes: only those are sent
 codescout search "read a config file"
 ```
+
+The first run downloads a language model of about 90 MB into OpenSearch and then reads every function with it: expect a minute for 2,000 functions. The model runs on your computer. With it, a question of three words or more also finds code that uses other words.
 
 For the web interface:
 
@@ -66,7 +68,7 @@ claude mcp add --scope user codescout -- codescout mcp    # Claude Code
 codex mcp add codescout -- codescout mcp                  # Codex
 ```
 
-It searches the directory the agent was started in and updates the index before each search. To search another directory, add it after `mcp`. The other projects in the index are searched only when the agent asks for them with `everywhere`.
+It searches the directory the agent was started in and updates the index before each search. Run `codescout index` on a large project first, or the first search takes minutes. To search another directory, add it after `mcp`. The other projects in the index are searched only when the agent asks for them with `everywhere`.
 
 Results go to the agent, and so to the company behind its model: path, name and the matching line, five results unless the agent asks for more.
 

@@ -5,6 +5,7 @@ mod error;
 mod eval;
 mod index;
 mod mcp;
+mod model;
 mod search;
 mod serve;
 

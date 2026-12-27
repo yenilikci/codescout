@@ -2,6 +2,7 @@
   "settings": {
     "number_of_shards": 1,
     "number_of_replicas": 0,
+    "index.knn": true,
     "analysis": {
       "tokenizer": {
         "identifiers": { "type": "pattern", "pattern": "[^\\p{L}\\p{N}_$]+" }
@@ -54,6 +55,7 @@
       "container": { "type": "text", "analyzer": "code_index", "search_analyzer": "code_search" },
       "doc": { "type": "text", "analyzer": "code_index", "search_analyzer": "code_search" },
       "code": { "type": "text", "analyzer": "code_index", "search_analyzer": "code_search" },
+      "about": { "type": "semantic", "model_id": "set by index.rs" },
       "start_line": { "type": "integer" },
       "end_line": { "type": "integer" },
       "revision": { "type": "keyword" },

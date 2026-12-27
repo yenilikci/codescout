@@ -36,7 +36,7 @@ struct Server {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SearchInput {
-    /// A name in any style (sendWithRetry also finds `send_with_retry`), or a few words about what the code does.
+    /// A name in any style (sendWithRetry also finds `send_with_retry`), or a question of three words or more, which also finds code that uses other words.
     query: String,
     /// Only this kind: component, function, class, struct, enum, trait, interface, type, macro, constant or module.
     kind: Option<String>,
