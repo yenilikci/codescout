@@ -221,6 +221,10 @@ impl Index {
             let search = self.client.search(SearchParts::Index(&index));
             match read_json(search.body(&body).send().await?).await {
                 Err(Error::Response { .. }) if attempt < MODEL_ATTEMPTS => {
+                    if attempt == 0 {
+                        // OpenSearch does not try again after a failed load.
+                        model::install(&self.client).await?;
+                    }
                     attempt += 1;
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
