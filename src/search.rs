@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use opensearch::SearchParts;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -26,7 +27,7 @@ pub(crate) struct Query {
     pub(crate) limit: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, JsonSchema, Serialize)]
 pub(crate) struct Results {
     pub(crate) total: u64,
     pub(crate) hits: Vec<Hit>,
@@ -35,13 +36,13 @@ pub(crate) struct Results {
 }
 
 /// How many results have a value, such as the kind `function`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, JsonSchema, Serialize)]
 pub(crate) struct Count {
     value: String,
     count: u64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, JsonSchema, Serialize)]
 pub(crate) struct Hit {
     pub(crate) id: String,
     pub(crate) score: f64,
@@ -51,7 +52,7 @@ pub(crate) struct Hit {
     pub(crate) line: usize,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
 pub(crate) struct Source {
     pub(crate) path: String,
     pub(crate) language: String,
