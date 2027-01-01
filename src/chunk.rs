@@ -7,7 +7,7 @@ use tree_sitter::{LanguageError, Node, Parser, Tree};
 
 /// Change this when the chunks of an unchanged file would differ, so that
 /// existing files are indexed again.
-pub(crate) const FORMAT: u32 = 2;
+pub(crate) const FORMAT: u32 = 3;
 
 pub(crate) const LANGUAGES: [&str; 4] = ["rust", "typescript", "javascript", "vibe"];
 
@@ -80,6 +80,7 @@ impl Grammar {
         parser.set_language(&language.into())?;
         let source = match self {
             Self::Vibe => Cow::Owned(only_script(source)),
+            Self::Rust => Cow::Owned(open_macros(&mut parser, source)),
             _ => Cow::Borrowed(source),
         };
         Ok(parser.parse(source.as_ref(), None))
@@ -170,11 +171,73 @@ fn only_script(source: &str) -> String {
         if inside {
             script.push_str(line);
         } else {
-            script.extend(line.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }));
+            script.push_str(&spaces(line));
         }
         inside |= line.starts_with("<script") && !line.contains("</script");
     }
     script
+}
+
+/// As many bytes as `text`, with its line breaks.
+fn spaces(text: &str) -> String {
+    text.bytes()
+        .map(|b| if b == b'\n' { '\n' } else { ' ' })
+        .collect()
+}
+
+/// Replaces `cfg_rt! {` and its `}` with spaces, because the parser does not
+/// look for declarations inside a macro call. Every byte keeps its position,
+/// so the tree also fits the original source.
+fn open_macros(parser: &mut Parser, source: &str) -> String {
+    let mut opened = source.to_owned();
+    // Again for the macro calls inside the ones that were opened.
+    while let Some(tree) = parser.parse(&opened, None) {
+        let mut wrappers = Vec::new();
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            match node.kind() {
+                "macro_invocation" => wrappers.extend(wrapper(parser, node, &opened)),
+                // Not function bodies: nothing in them becomes a chunk.
+                "source_file"
+                | "mod_item"
+                | "impl_item"
+                | "trait_item"
+                | "declaration_list"
+                | "expression_statement" => {
+                    let mut cursor = node.walk();
+                    stack.extend(node.children(&mut cursor));
+                }
+                _ => {}
+            }
+        }
+        if wrappers.is_empty() {
+            break;
+        }
+        for range in wrappers.into_iter().flatten() {
+            let blank = spaces(&opened[range.clone()]);
+            opened.replace_range(range, &blank);
+        }
+    }
+    opened
+}
+
+/// The bytes before and after the content of a macro call in braces, if the
+/// content is plain Rust and not a language of its own.
+fn wrapper(parser: &mut Parser, call: Node<'_>, source: &str) -> Option<[Range<usize>; 2]> {
+    let mut cursor = call.walk();
+    let body = call
+        .children(&mut cursor)
+        .find(|child| child.kind() == "token_tree")?;
+    let content = source[body.byte_range()]
+        .strip_prefix('{')?
+        .strip_suffix('}')?;
+    if parser.parse(content, None)?.root_node().has_error() {
+        return None;
+    }
+    Some([
+        call.start_byte()..body.start_byte() + 1,
+        body.end_byte() - 1..body.end_byte(),
+    ])
 }
 
 /// The kind and name node, if this node declares something worth finding.
@@ -445,5 +508,54 @@ export type Size = 'sm';
     fn deep_nesting_does_not_overflow_the_stack() {
         let source = format!("x = {}1{};", "[".repeat(50_000), "]".repeat(50_000));
         assert_eq!(split(Grammar::JavaScript, "x", &source).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn finds_declarations_inside_macro_calls() {
+        let source = "\
+cfg_rt! {
+    /// Starts a tâsk.
+    pub fn spawn() {
+        select! { a => {} }
+    }
+
+    cfg_time! {
+        pub struct Sleep;
+    }
+}
+
+impl Runtime {
+    cfg_rt! {
+        pub fn block_on(&self) {}
+    }
+}
+
+lazy_static! {
+    static ref CACHE: u8 = 1;
+}
+
+routes! {
+    GET / => index,
+}
+
+fn after() {}
+";
+        let chunks = split(Grammar::Rust, "rt", source).unwrap();
+        assert_eq!(
+            summary(&chunks),
+            [
+                ("module", "rt", None, 1),
+                ("function", "spawn", None, 3),
+                ("struct", "Sleep", None, 8),
+                ("function", "block_on", Some("Runtime"), 14),
+                ("constant", "CACHE", None, 19),
+                ("function", "after", None, 26),
+            ]
+        );
+        assert_eq!(chunks[1].doc, "/// Starts a tâsk.");
+        assert!(chunks[1].code.contains("select! { a => {} }"));
+        assert!(chunks[0].code.contains("cfg_rt! {"));
+        assert!(chunks[0].code.contains("=> index"));
+        assert!(!chunks[0].code.contains("fn spawn"));
     }
 }
