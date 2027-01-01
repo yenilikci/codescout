@@ -17,6 +17,9 @@ services:
       # Otherwise every request starts one thread per core, and they fight.
       # This doubles the speed of indexing.
       OMP_NUM_THREADS: "1"
+      # On x86, the model brings an old libstdc++. If that one is loaded first,
+      # the library for vectors cannot start and OpenSearch exits.
+      LD_PRELOAD: /usr/lib64/libstdc++.so.6
       # On a disk that is over 90% full, OpenSearch refuses to place new
       # indices. Fine to turn off on a laptop, never in production.
       cluster.routing.allocation.disk.threshold_enabled: "false"
