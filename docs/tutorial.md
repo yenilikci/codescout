@@ -23,7 +23,9 @@ A `.vibe` component holds TypeScript, a template and styles in one file. No seco
 
 **Try it:** `declaration` does not know about `mod` blocks or `export default` expressions. Add one, raise `FORMAT`, and index again.
 
-**Known limit:** tree-sitter does not look inside macro calls. A function declared inside `cfg_rt! { ... }`, as tokio does, ends up in the `module` document.
+The same trick opens macro calls. tree-sitter does not look inside them, but tokio declares functions such as `spawn` inside `cfg_rt! { ... }`. `open_macros` replaces `cfg_rt! {` and its `}` with spaces, if what is between them is plain Rust.
+
+**Known limit:** a macro with a language of its own, such as `mock! { ... }`, stays closed. What it declares ends up in the `module` document.
 
 ## 2. Mapping: `text` or `keyword`?
 
@@ -126,7 +128,7 @@ It prints the position of the first right answer to each question, and the mean 
 
 After updating `tokio`, `clap` or `ignore`, update the versions in the questions too.
 
-This is how the query got its numbers. The first version had `name^4`, no `tie_breaker` and no `boosting`, and scored 0.539. Now it is 0.587. `best_fields` scored a little higher, 0.603, but it scores each field on its own: for "Semaphore acquire" it puts `try_acquire` above the method that is called exactly `acquire`. With 25 questions, such a small difference is noise: do not give up a behaviour you can explain for it.
+This is how the query got its numbers. The first version had `name^4`, no `tie_breaker` and no `boosting`, and scored 0.539. The changes brought it to 0.587. `best_fields` scored a little higher, 0.603, but it scores each field on its own: for "Semaphore acquire" it puts `try_acquire` above the method that is called exactly `acquire`. With 25 questions, such a small difference is noise: do not give up a behaviour you can explain for it.
 
 Those numbers are from the first 25 questions, with a search for words only. Questions in other words fail that way, and chapter 9 is about them.
 
@@ -142,12 +144,12 @@ The model runs inside OpenSearch, so no code leaves the computer. [`src/model.rs
 
 Questions of one or two words skip the model. They are names, and the words alone find names better.
 
-What it brought, as MRR on the questions of chapter 8. The second half was written before the model was tried, with words that the code does not use:
+What it brought, as MRR on the questions of chapter 8. The second half was written before the model was tried, with words that the code does not use. The words score higher here than in chapter 8, because functions inside macro calls were added later:
 
 | | Questions 1-25 | Questions 26-50 |
 |---|---|---|
-| Words | 0.587 | 0.151 |
-| Words and meaning | 0.662 | 0.242 |
+| Words | 0.643 | 0.133 |
+| Words and meaning | 0.701 | 0.297 |
 
 What it costs: indexing is about 20 times slower, OpenSearch needs about 1 GB more memory, and it loads the model for up to a minute after each start. Searches use the words alone until then.
 
