@@ -65,7 +65,19 @@ pub(crate) async fn install(client: &OpenSearch) -> Result<String, Error> {
                 return Err(Error::Model("the finished task names no model".to_owned()));
             }
             Some("FAILED" | "COMPLETED_WITH_ERROR") => {
-                return Err(Error::Model(task["error"].to_string()));
+                let error = task["error"].to_string();
+                // OpenSearch can report a load that still runs as failed, so
+                // that we ask for a second one. Wait for the first.
+                let Some(id) = task["model_id"]
+                    .as_str()
+                    .filter(|_| error.contains("Duplicate deploy model task"))
+                else {
+                    return Err(Error::Model(error));
+                };
+                if is_loaded(client, id).await? {
+                    return Ok(id.to_owned());
+                }
+                tokio::time::sleep(POLL).await;
             }
             _ => tokio::time::sleep(POLL).await,
         }
@@ -136,5 +148,44 @@ mod tests {
         let client = OpenSearch::new(Transport::single_node(&url).unwrap());
         assert_eq!(install(&client).await.unwrap(), "m");
         assert_eq!(POLLED.load(Ordering::Relaxed), 2);
+    }
+
+    /// OpenSearch marks a slow load as failed for a moment. The second load
+    /// that follows is refused, but the first one still finishes.
+    #[tokio::test]
+    async fn a_refused_second_load_waits_for_the_first() {
+        static POLLED: AtomicU32 = AtomicU32::new(0);
+        let found = json!({ "hits": { "hits": [{ "_id": "m" }] } });
+        let state = || async {
+            let polled = POLLED.fetch_add(1, Ordering::Relaxed);
+            let state = ["DEPLOY_FAILED", "DEPLOY_FAILED", "DEPLOYING"].get(polled as usize);
+            Json(json!({ "model_state": state.unwrap_or(&"DEPLOYED") }))
+        };
+        let refused = json!({
+            "model_id": "m",
+            "state": "FAILED",
+            "error": r#"{"node":"Duplicate deploy model task"}"#,
+        });
+        let opensearch = Router::new()
+            .route(
+                "/_plugins/_ml/models/_search",
+                routing::post(async || Json(found)),
+            )
+            .route("/_plugins/_ml/models/m", routing::get(state))
+            .route(
+                "/_plugins/_ml/models/m/_deploy",
+                routing::post(async || Json(json!({ "task_id": "t" }))),
+            )
+            .route(
+                "/_plugins/_ml/tasks/t",
+                routing::get(async || Json(refused)),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async { axum::serve(listener, opensearch).await });
+
+        let client = OpenSearch::new(Transport::single_node(&url).unwrap());
+        assert_eq!(install(&client).await.unwrap(), "m");
+        assert_eq!(POLLED.load(Ordering::Relaxed), 4);
     }
 }
