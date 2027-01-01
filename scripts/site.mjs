@@ -6,7 +6,7 @@
 // the page shows those answers. The chapters come from docs/tutorial.md.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -29,6 +29,7 @@ const CHAPTERS = [
   ['src/search.rs', 'fn body('],
   ['src/search.rs', '"post_filter"', 12],
   ['src/eval.rs', 'fn mean_reciprocal_rank'],
+  ['src/index.rs', 'fn about('],
   ['src/mcp.rs', 'async fn answer('],
 ];
 const PORT = 7709;
@@ -56,7 +57,8 @@ function matches({ code, start_line }, { lines }) {
   return code.split('\n').flatMap((marked, index) => {
     const line = start_line - 1 + index;
     const found = [];
-    let column = Math.max(0, lines[line].indexOf(marked.replace(/[\ue000\ue001]/g, '')));
+    // The code of a whole file ends with a line break, and `lines` does not.
+    let column = Math.max(0, (lines[line] ?? '').indexOf(marked.replace(/[\ue000\ue001]/g, '')));
     for (const part of marked.split(/(\ue000[^\ue001]*\ue001)/)) {
       const text = part.replace(/[\ue000\ue001]/g, '');
       if (text !== part) found.push([line, column, text.length]);
@@ -68,7 +70,7 @@ function matches({ code, start_line }, { lines }) {
 
 const opensearch = process.env.OPENSEARCH_URL ?? 'http://localhost:9200';
 const env = { ...process.env, CODESCOUT_INDEX: 'codescout-site' };
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'codescout-site-')));
+const root = mkdtempSync(join(tmpdir(), 'codescout-site-'));
 const questions = [];
 let server;
 try {
@@ -87,7 +89,7 @@ try {
       text,
       total,
       hits: hits.map((hit) => {
-        const file = files.findIndex(({ path }) => join(root, path) === hit.path);
+        const file = files.findIndex(({ path }) => hit.path.endsWith(join('/', path)));
         return {
           file,
           name: hit.container ? `${hit.container}.${hit.name}` : hit.name,
